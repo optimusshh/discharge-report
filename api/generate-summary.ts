@@ -1,10 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import multer from 'multer';
+import { verifyBearerRequest } from './_auth.js';
 import {
+  ALLOWED_SPECIALTIES,
   MAX_AUDIO_BYTES,
   generateClinicalSummary,
   readJsonBody,
+  type SummaryResult,
 } from './_clinical.js';
+import { addHistoryItem, updateHistoryItem } from './_store.js';
 
 export const config = {
   api: {
@@ -55,6 +59,12 @@ export default async function handler(
     return;
   }
 
+  const session = verifyBearerRequest(req);
+  if (!session) {
+    sendJson(res, 401, { error: 'Please sign in to generate summaries.' });
+    return;
+  }
+
   try {
     const contentType = String(req.headers['content-type'] || '');
     let fields: Record<string, unknown> = {};
@@ -99,6 +109,42 @@ export default async function handler(
       rawMode: fields.mode,
       audioFile,
     });
+
+    if (status === 200 && !('error' in body)) {
+      const rawSpecialty =
+        typeof fields.specialty === 'string'
+          ? fields.specialty.trim()
+          : 'General Medicine';
+      const specialty = ALLOWED_SPECIALTIES.has(rawSpecialty)
+        ? rawSpecialty
+        : 'General Medicine';
+      const rawHistoryId =
+        typeof fields.historyId === 'string' ? fields.historyId.trim() : '';
+      const mode = typeof fields.mode === 'string' ? fields.mode.trim() : 'initial';
+
+      const saved =
+        mode === 'regenerate' && /^[0-9a-f-]{8,64}$/i.test(rawHistoryId)
+          ? updateHistoryItem(rawHistoryId, {
+              specialty,
+              result: body as SummaryResult,
+            }) ??
+            addHistoryItem({
+              specialty,
+              createdBy: session.username,
+              result: body as SummaryResult,
+            })
+          : addHistoryItem({
+              specialty,
+              createdBy: session.username,
+              result: body as SummaryResult,
+            });
+
+      sendJson(res, 200, {
+        ...body,
+        historyItem: saved,
+      });
+      return;
+    }
 
     sendJson(res, status, body);
   } catch (err: unknown) {

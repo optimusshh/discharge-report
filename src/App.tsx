@@ -1,27 +1,48 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, ShieldCheck, Stethoscope } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  History,
+  Loader2,
+  LogOut,
+  ShieldCheck,
+  Stethoscope,
+} from 'lucide-react';
 import {
   SPECIALTIES,
   type AudioAttachment,
+  type AuthStatus,
   type DischargeResult,
+  type HistoryItem,
   type OutputTab,
   type Specialty,
 } from './types';
+import { AuthGate } from './components/AuthGate';
+import { HistoryDrawer } from './components/HistoryDrawer';
 import { VoiceRecorderCard } from './components/VoiceRecorderCard';
 import { OutputPanel } from './components/OutputPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
 export default function App() {
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  // Session bearer token held strictly in JS/React memory (never localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<string>('admin');
+
   const [specialty, setSpecialty] = useState<Specialty>('General Medicine');
   const [audio, setAudio] = useState<AudioAttachment | null>(null);
   const [notes, setNotes] = useState('');
   const [result, setResult] = useState<DischargeResult | null>(null);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [editedTranscript, setEditedTranscript] = useState('');
   const [activeTab, setActiveTab] = useState<OutputTab>('english');
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRegenerating, setIsRegenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const outputRef = useRef<HTMLDivElement | null>(null);
 
@@ -33,10 +54,146 @@ export default function App() {
     };
   }, [audio]);
 
+  const loadAuthStatus = useCallback(async () => {
+    setAuthError(null);
+    try {
+      const response = await fetch('/api/auth/status', { cache: 'no-store' });
+      const data = (await response.json()) as AuthStatus;
+      if (!response.ok) {
+        throw new Error('Could not check sign-in status.');
+      }
+      setAuthStatus(data);
+    } catch {
+      setAuthError('Unable to reach the server. Please refresh and try again.');
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAuthStatus();
+  }, [loadAuthStatus]);
+
+  const handleUnauthorized = useCallback(() => {
+    setAuthToken(null);
+    setHistoryOpen(false);
+    setHistoryItems([]);
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, configured: true, needsSetup: false, authenticated: false }
+        : {
+            username: 'admin',
+            configured: true,
+            needsSetup: false,
+            authenticated: false,
+            authSource: 'claimed',
+          }
+    );
+  }, []);
+
+  const fetchHistory = useCallback(
+    async (token: string) => {
+      setHistoryLoading(true);
+      try {
+        const response = await fetch('/api/history', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (response.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const data = (await response.json().catch(() => ({}))) as {
+          items?: HistoryItem[];
+        };
+        if (response.ok && Array.isArray(data.items)) {
+          setHistoryItems(data.items);
+        }
+      } catch {
+        // Keep current list on transient network error
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [handleUnauthorized]
+  );
+
+  const handleAuthenticated = (token: string, username: string) => {
+    setAuthToken(token);
+    setCurrentUser(username);
+    setError(null);
+    setAuthStatus((prev) =>
+      prev
+        ? { ...prev, configured: true, needsSetup: false, authenticated: true }
+        : {
+            username,
+            configured: true,
+            needsSetup: false,
+            authenticated: true,
+            authSource: 'claimed',
+          }
+    );
+    fetchHistory(token);
+  };
+
+  const handleSignOut = () => {
+    setAuthToken(null);
+    setHistoryOpen(false);
+    setHistoryItems([]);
+    setResult(null);
+    setActiveHistoryId(null);
+    setEditedTranscript('');
+    setNotes('');
+    setAudio(null);
+    setError(null);
+    loadAuthStatus();
+  };
+
+  const handleSelectHistory = (item: HistoryItem) => {
+    setActiveHistoryId(item.id);
+    if (SPECIALTIES.includes(item.specialty as Specialty)) {
+      setSpecialty(item.specialty as Specialty);
+    }
+    setResult({
+      corrected_transcript: item.corrected_transcript,
+      english_discharge_summary: item.english_discharge_summary,
+      hindi_patient_guide: item.hindi_patient_guide,
+    });
+    setEditedTranscript(item.corrected_transcript);
+    setActiveTab('english');
+    setError(null);
+
+    if (window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    }
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    if (!authToken) return;
+    try {
+      const response = await fetch(`/api/history/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (response.ok) {
+        setHistoryItems((prev) => prev.filter((item) => item.id !== id));
+        if (activeHistoryId === id) {
+          setActiveHistoryId(null);
+        }
+      }
+    } catch {
+      setError('Could not delete history entry. Please try again.');
+    }
+  };
+
   const canGenerate = Boolean(audio || notes.trim().length > 0);
 
   const handleGenerate = async () => {
-    if (!canGenerate || isGenerating) return;
+    if (!canGenerate || isGenerating || !authToken) return;
     setError(null);
     setIsGenerating(true);
 
@@ -50,12 +207,16 @@ export default function App() {
         formData.append('audio', audio.blob, audio.name);
         response = await fetch('/api/generate-summary', {
           method: 'POST',
+          headers: { Authorization: `Bearer ${authToken}` },
           body: formData,
         });
       } else {
         response = await fetch('/api/generate-summary', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
           body: JSON.stringify({
             specialty,
             notes: notes.trim(),
@@ -64,11 +225,17 @@ export default function App() {
         });
       }
 
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
       const contentType = response.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
       const payload = isJson
         ? ((await response.json().catch(() => ({}))) as Partial<DischargeResult> & {
             error?: string;
+            historyItem?: HistoryItem;
           })
         : {};
 
@@ -97,7 +264,14 @@ export default function App() {
       setEditedTranscript(payload.corrected_transcript);
       setActiveTab('english');
 
-      // On mobile viewports, smoothly scroll to the newly generated clinical review panel
+      if (payload.historyItem) {
+        setActiveHistoryId(payload.historyItem.id);
+        setHistoryItems((prev) => [
+          payload.historyItem!,
+          ...prev.filter((item) => item.id !== payload.historyItem!.id),
+        ]);
+      }
+
       if (window.innerWidth < 1024) {
         window.setTimeout(() => {
           outputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -115,26 +289,36 @@ export default function App() {
   };
 
   const handleRegenerateFromTranscript = async () => {
-    if (!editedTranscript.trim() || isRegenerating) return;
+    if (!editedTranscript.trim() || isRegenerating || !authToken) return;
     setError(null);
     setIsRegenerating(true);
 
     try {
       const response = await fetch('/api/generate-summary', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
         body: JSON.stringify({
           specialty,
           notes: editedTranscript.trim(),
           mode: 'regenerate',
+          historyId: activeHistoryId || undefined,
         }),
       });
+
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
 
       const contentType = response.headers.get('content-type') || '';
       const isJson = contentType.includes('application/json');
       const payload = isJson
         ? ((await response.json().catch(() => ({}))) as Partial<DischargeResult> & {
             error?: string;
+            historyItem?: HistoryItem;
           })
         : {};
 
@@ -161,6 +345,19 @@ export default function App() {
         hindi_patient_guide: payload.hindi_patient_guide,
       });
       setEditedTranscript(payload.corrected_transcript);
+
+      if (payload.historyItem) {
+        setActiveHistoryId(payload.historyItem.id);
+        setHistoryItems((prev) => {
+          const exists = prev.some((i) => i.id === payload.historyItem!.id);
+          if (exists) {
+            return prev.map((i) =>
+              i.id === payload.historyItem!.id ? payload.historyItem! : i
+            );
+          }
+          return [payload.historyItem!, ...prev];
+        });
+      }
     } catch (err: unknown) {
       const msg =
         err instanceof Error
@@ -172,11 +369,45 @@ export default function App() {
     }
   };
 
+  // Loading auth status
+  if (!authStatus && !authError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F6F9F9] text-[#0D7A75]">
+        <Loader2 className="h-6 w-6 animate-spin" aria-label="Loading DischAI" />
+      </div>
+    );
+  }
+
+  if (authError && !authStatus) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F6F9F9] px-4 text-center">
+        <p className="text-sm font-semibold text-[#0F2A2E]">{authError}</p>
+        <button
+          type="button"
+          onClick={loadAuthStatus}
+          className="mt-4 min-h-[44px] rounded-xl bg-[#0D7A75] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0A615D] cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  // Gate unauthenticated users with login / first-run setup
+  if (!authToken && authStatus) {
+    return (
+      <>
+        <AuthGate authStatus={authStatus} onAuthenticated={handleAuthenticated} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F9F9] text-[#0F2A2E]">
       {/* Top Header */}
       <header className="no-print sticky top-0 z-30 border-b border-[#DCE5E5] bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
             <img
               src="/icon.svg"
@@ -186,13 +417,39 @@ export default function App() {
             <span className="text-lg font-bold tracking-tight text-[#0F2A2E] whitespace-nowrap shrink-0">
               DischAI
             </span>
-            <span className="inline-flex items-center rounded-md border border-[#C4E0DE] bg-[#E8F4F3] px-2 py-0.5 text-[11px] font-semibold text-[#0D7A75] whitespace-nowrap shrink-0">
+            <span className="hidden sm:inline-flex items-center rounded-md border border-[#C4E0DE] bg-[#E8F4F3] px-2 py-0.5 text-[11px] font-semibold text-[#0D7A75] whitespace-nowrap shrink-0">
               AI Clinical Scribe
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setHistoryOpen(true);
+                if (authToken) fetchHistory(authToken);
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#DCE5E5] bg-white px-3 py-2 text-xs font-semibold text-[#0F2A2E] transition-colors hover:border-[#C4E0DE] hover:bg-[#E8F4F3]/60 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <History className="h-4 w-4 text-[#0D7A75]" aria-hidden="true" />
+              <span>History</span>
+              <span className="font-mono tabular-nums text-[#667E82]">
+                ({historyItems.length})
+              </span>
+            </button>
+
             <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title={`Sign out (${currentUser})`}
+              aria-label={`Sign out (${currentUser})`}
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#DCE5E5] bg-white px-2.5 py-2 text-xs font-semibold text-[#4B6367] transition-colors hover:border-[#F2C6C6] hover:bg-[#FDF0F0] hover:text-[#9A2525] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden md:inline">Sign Out</span>
+            </button>
           </div>
         </div>
       </header>
@@ -206,7 +463,7 @@ export default function App() {
               Select Specialty
             </h1>
             <span className="text-xs text-[#667E82] hidden sm:inline">
-              Tailors clinical terminology &amp; discharge formatting
+              Signed in as {currentUser} · Shared team history active
             </span>
           </div>
           <div
@@ -291,11 +548,23 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-center gap-2 px-4 py-4 text-center text-xs text-[#4B6367] sm:px-6 lg:px-8">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[#0D7A75]" aria-hidden="true" />
           <p>
-            Audio is processed securely and never stored on our servers. Always
-            review clinical outputs before signing.
+            Audio is processed securely and never stored on our servers.
+            Generated summaries appear in shared team history. Always review
+            clinical outputs before signing.
           </p>
         </div>
       </footer>
+
+      <HistoryDrawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        items={historyItems}
+        activeId={activeHistoryId}
+        loading={historyLoading}
+        onRefresh={() => authToken && fetchHistory(authToken)}
+        onSelect={handleSelectHistory}
+        onDelete={handleDeleteHistory}
+      />
 
       <OfflineIndicator />
     </div>

@@ -5,9 +5,23 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
+  claimAdminPassword,
+  getAuthStatus,
+  verifyAdminLogin,
+  verifyBearerRequest,
+} from './api/_auth.js';
+import {
+  ALLOWED_SPECIALTIES,
   MAX_AUDIO_BYTES,
   generateClinicalSummary,
+  type SummaryResult,
 } from './api/_clinical.js';
+import {
+  addHistoryItem,
+  deleteHistoryItem,
+  listHistory,
+  updateHistoryItem,
+} from './api/_store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,12 +48,64 @@ app.use((_req, res, next) => {
   next();
 });
 
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const session = verifyBearerRequest(req);
+  if (!session) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(401).json({ error: 'Please sign in to continue.' });
+    return;
+  }
+  res.locals.username = session.username;
+  next();
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
+app.get('/api/auth/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getAuthStatus(req));
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { status, body } = claimAdminPassword(req.body?.password);
+  res.status(status).json(body);
+});
+
+app.post('/api/auth/login', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { status, body } = verifyAdminLogin(
+    req.body?.username,
+    req.body?.password
+  );
+  res.status(status).json(body);
+});
+
+app.get('/api/history', requireAuth, (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ items: listHistory() });
+});
+
+app.delete('/api/history/:id', requireAuth, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const id = String(req.params.id || '');
+  if (!/^[0-9a-f-]{8,64}$/i.test(id)) {
+    res.status(400).json({ error: 'Invalid history entry ID.' });
+    return;
+  }
+  const removed = deleteHistoryItem(id);
+  if (!removed) {
+    res.status(404).json({ error: 'History entry not found.' });
+    return;
+  }
+  res.json({ deleted: true, id });
+});
+
 app.post(
   '/api/generate-summary',
+  requireAuth,
   (req: Request, res: Response, next: NextFunction) => {
     const contentType = req.headers['content-type'] || '';
     if (contentType.includes('multipart/form-data')) {
@@ -71,7 +137,47 @@ app.post(
       rawMode: req.body?.mode,
       audioFile: req.file,
     });
+
     res.setHeader('Cache-Control', 'no-store');
+
+    if (status === 200 && !('error' in body)) {
+      const rawSpecialty =
+        typeof req.body?.specialty === 'string'
+          ? req.body.specialty.trim()
+          : 'General Medicine';
+      const specialty = ALLOWED_SPECIALTIES.has(rawSpecialty)
+        ? rawSpecialty
+        : 'General Medicine';
+      const rawHistoryId =
+        typeof req.body?.historyId === 'string' ? req.body.historyId.trim() : '';
+      const mode =
+        typeof req.body?.mode === 'string' ? req.body.mode.trim() : 'initial';
+      const createdBy = String(res.locals.username || 'admin');
+
+      const saved =
+        mode === 'regenerate' && /^[0-9a-f-]{8,64}$/i.test(rawHistoryId)
+          ? updateHistoryItem(rawHistoryId, {
+              specialty,
+              result: body as SummaryResult,
+            }) ??
+            addHistoryItem({
+              specialty,
+              createdBy,
+              result: body as SummaryResult,
+            })
+          : addHistoryItem({
+              specialty,
+              createdBy,
+              result: body as SummaryResult,
+            });
+
+      res.status(200).json({
+        ...body,
+        historyItem: saved,
+      });
+      return;
+    }
+
     res.status(status).json(body);
   }
 );
