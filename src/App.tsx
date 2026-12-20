@@ -397,7 +397,17 @@ export default function App() {
   if (!authToken && authStatus) {
     return (
       <>
-        <AuthGate authStatus={authStatus} onAuthenticated={handleAuthenticated} />
+        <AuthGate
+          authStatus={authStatus}
+          onAuthenticated={handleAuthenticated}
+          onSwitchToLogin={() =>
+            setAuthStatus((prev) =>
+              prev
+                ? { ...prev, configured: true, needsSetup: false }
+                : prev
+            )
+          }
+        />
         <OfflineIndicator />
       </>
     );

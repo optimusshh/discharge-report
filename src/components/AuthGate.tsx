@@ -5,23 +5,38 @@ import type { AuthStatus } from '../types';
 interface AuthGateProps {
   authStatus: AuthStatus;
   onAuthenticated: (token: string, username: string) => void;
+  onSwitchToLogin: () => void;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   authStatus,
   onAuthenticated,
+  onSwitchToLogin,
 }) => {
-  const isSetup = authStatus.needsSetup;
+  const [mode, setMode] = useState<'setup' | 'login'>(
+    authStatus.needsSetup ? 'setup' : 'login'
+  );
+  const isSetup = mode === 'setup';
   const [username, setUsername] = useState(authStatus.username || 'admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const switchToLogin = (message?: string) => {
+    setMode('login');
+    setConfirmPassword('');
+    setError(null);
+    setNotice(message || null);
+    onSwitchToLogin();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
 
     if (isSetup) {
       if (password.length < 6) {
@@ -55,6 +70,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         username?: string;
         error?: string;
       };
+
+      // If admin password was already claimed or set via env, smoothly move to Sign In
+      if (isSetup && response.status === 409) {
+        switchToLogin(
+          'Admin password is already set. Please sign in below with your password.'
+        );
+        return;
+      }
 
       if (!response.ok || !data.token) {
         throw new Error(
@@ -186,6 +209,15 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               </div>
             )}
 
+            {notice && (
+              <div
+                role="status"
+                className="rounded-xl border border-[#C4E0DE] bg-[#E8F4F3] px-3.5 py-2.5 text-xs leading-relaxed text-[#0D7A75]"
+              >
+                {notice}
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -211,6 +243,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 </span>
               )}
             </button>
+
+            {isSetup && (
+              <button
+                type="button"
+                onClick={() => switchToLogin()}
+                className="w-full py-1.5 text-center text-xs font-medium text-[#0D7A75] hover:underline cursor-pointer"
+              >
+                Already set a password? Sign in
+              </button>
+            )}
           </form>
         </div>
       </div>
