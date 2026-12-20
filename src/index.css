@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-hindi: "Noto Sans Devanagari", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-teal-primary: #0D7A75;
+  --color-teal-hover: #0A615D;
+  --color-teal-soft: #E8F4F3;
+  --color-teal-border: #C4E0DE;
+  --color-canvas: #F6F9F9;
+  --color-surface: #FFFFFF;
+  --color-line: #DCE5E5;
+  --color-ink: #0F2A2E;
+  --color-ink-muted: #4B6367;
+  --color-ink-subtle: #667E82;
+  --color-crimson: #C93A3A;
+  --color-crimson-soft: #FDF0F0;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Smooth focus accessibility */
+  :focus-visible {
+    outline: 2px solid var(--color-teal-primary);
+    outline-offset: 2px;
+  }
+}
+
+.font-hindi {
+  font-family: var(--font-hindi);
+  line-height: 1.75;
+}
+
+/* Smooth subtle ripple ring while actively recording */
+@keyframes mic-ring-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.animate-mic-ring {
+  animation: mic-ring-pulse 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-mic-ring {
+    animation: none;
+    opacity: 0.25;
+  }
+}
+
+/* Clean scrollbar for specialty pills row */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Clean A4 Discharge Summary print stylesheet */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm 14mm 16mm 14mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    font-size: 10.5pt !important;
+    line-height: 1.45 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-root {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+    width: 100% !important;
+  }
+
+  .print-sheet h2 {
+    page-break-after: avoid;
+    break-after: avoid;
+    margin-top: 12pt !important;
+    margin-bottom: 5pt !important;
+    color: #0F2A2E !important;
+    border-bottom: 1pt solid #C4D0D2 !important;
+    padding-bottom: 2.5pt !important;
+  }
+
+  .print-sheet table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto;
+    font-size: 9.2pt !important;
+  }
+
+  .print-sheet tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .print-sheet th,
+  .print-sheet td {
+    border: 0.75pt solid #B8C7C9 !important;
+    padding: 4.5pt 6pt !important;
+    text-align: left !important;
+  }
+
+  .print-sheet th {
+    background-color: #EEF4F4 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

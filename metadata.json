@@ -1,0 +1,6 @@
+{
+  "name": "DischAI",
+  "description": "Mobile-first AI clinical scribe PWA for Indian doctors that converts spoken ward-round notes into formal English hospital discharge summaries and empathetic Hindi patient guides.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
