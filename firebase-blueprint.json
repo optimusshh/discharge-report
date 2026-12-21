@@ -1,0 +1,190 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated doctor profile stored under their own UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "HospitalProfile": {
+      "title": "HospitalProfile",
+      "description": "Doctor's saved hospital letterhead metadata (without large logo blobs).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "consultantName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "qualificationRegNo": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "departmentUnit": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "preparedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "subtitle",
+        "address",
+        "contact",
+        "consultantName",
+        "qualificationRegNo",
+        "departmentUnit",
+        "preparedBy",
+        "approvedBy",
+        "updatedAt"
+      ]
+    },
+    "DischargeSummary": {
+      "title": "DischargeSummary",
+      "description": "Structured discharge summary, transcript, Hindi patient guide, and proforma snapshots owned by the doctor.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "specialty": {
+          "type": "string",
+          "enum": [
+            "General Medicine",
+            "Surgery",
+            "Orthopedics",
+            "OBGYN",
+            "Pediatrics",
+            "ICU/Emergency"
+          ],
+          "maxLength": 40
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "corrected_transcript": {
+          "type": "string",
+          "maxLength": 35000
+        },
+        "english_discharge_summary": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "hindi_patient_guide": {
+          "type": "string",
+          "maxLength": 45000
+        },
+        "hospitalDetails": {
+          "type": "object",
+          "description": "Sanitized hospital letterhead metadata snapshot (no logo binary)."
+        },
+        "patientDetails": {
+          "type": "object",
+          "description": "Sanitized patient admission proforma snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "specialty",
+        "createdBy",
+        "corrected_transcript",
+        "english_discharge_summary",
+        "hindi_patient_guide",
+        "hospitalDetails",
+        "patientDetails",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private Google-authenticated user profile documents."
+    },
+    "/users/{userId}/hospitalProfile/{profileId}": {
+      "schema": { "$ref": "#/entities/HospitalProfile" },
+      "description": "Saved hospital letterhead preferences per doctor."
+    },
+    "/users/{userId}/summaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/DischargeSummary" },
+      "description": "Persistent cloud discharge summaries per doctor."
+    }
+  }
+}

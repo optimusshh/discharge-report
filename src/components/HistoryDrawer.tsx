@@ -18,6 +18,7 @@ interface HistoryDrawerProps {
   onRefresh: () => void;
   onSelect: (item: HistoryItem) => void;
   onDelete: (id: string) => Promise<void>;
+  mode?: 'cloud' | 'shared';
 }
 
 function formatDateTime(iso: string): string {
@@ -43,7 +44,9 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   onRefresh,
   onSelect,
   onDelete,
+  mode = 'cloud',
 }) => {
+  const isCloud = mode === 'cloud';
   const [query, setQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -76,7 +79,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       className="no-print fixed inset-0 z-50 flex justify-end bg-[#0F2A2E]/40 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="Shared discharge summary history"
+      aria-label={isCloud ? 'Saved discharge summary history' : 'Shared discharge summary history'}
     >
       {/* Clickable backdrop */}
       <button
@@ -91,10 +94,11 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-[#DCE5E5] px-5 py-4">
           <div>
             <h2 className="text-base font-bold text-[#0F2A2E]">
-              Shared History
+              {isCloud ? 'Saved History' : 'Shared History'}
             </h2>
             <p className="text-xs text-[#667E82]">
-              {items.length} {items.length === 1 ? 'summary' : 'summaries'} shared across signed-in viewers
+              {items.length} {items.length === 1 ? 'summary' : 'summaries'}{' '}
+              {isCloud ? 'saved to your Google account' : 'shared across signed-in viewers'}
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -151,7 +155,9 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               <p className="mt-1 text-xs leading-relaxed text-[#667E82]">
                 {query.trim()
                   ? 'Try a different diagnosis, specialty, or medication term.'
-                  : 'Every discharge summary you generate is automatically saved here for anyone signed in with your admin login.'}
+                  : isCloud
+                    ? 'Every discharge summary you generate is securely saved to your Google account for easy access on any device.'
+                    : 'Every discharge summary you generate is automatically saved here for anyone signed in with your admin login.'}
               </p>
             </div>
           ) : (

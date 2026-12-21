@@ -4,7 +4,7 @@ import {
   claimAdminPassword,
   getAuthStatus,
   verifyAdminLogin,
-  verifyBearerRequest,
+  verifyAnyBearerRequest,
 } from './_auth.js';
 import {
   ALLOWED_SPECIALTIES,
@@ -30,14 +30,16 @@ const upload = multer({
   },
 });
 
-function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const session = verifyBearerRequest(req);
+async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const session = await verifyAnyBearerRequest(req);
   if (!session) {
     res.setHeader('Cache-Control', 'no-store');
     res.status(401).json({ error: 'Please sign in to continue.' });
     return;
   }
+  res.locals.authProvider = session.authProvider;
   res.locals.username = session.username;
+  res.locals.uid = session.uid;
   next();
 }
 
@@ -78,11 +80,23 @@ export function createApiApp(): express.Express {
 
   app.get('/api/history', requireAuth, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (res.locals.authProvider !== 'admin') {
+      res.status(403).json({
+        error: 'Cloud history is accessed directly from your Google account.',
+      });
+      return;
+    }
     res.json({ items: listHistory() });
   });
 
   app.delete('/api/history/:id', requireAuth, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (res.locals.authProvider !== 'admin') {
+      res.status(403).json({
+        error: 'Cloud history is managed directly from your Google account.',
+      });
+      return;
+    }
     const id = String(req.params.id || '');
     if (!/^[0-9a-f-]{8,64}$/i.test(id)) {
       res.status(400).json({ error: 'Invalid history entry ID.' });
@@ -151,6 +165,12 @@ export function createApiApp(): express.Express {
       res.setHeader('Cache-Control', 'no-store');
 
       if (status === 200 && !('error' in body)) {
+        // Google/Firebase users store summaries exclusively in their own Firestore space
+        if (res.locals.authProvider === 'firebase') {
+          res.status(200).json(body);
+          return;
+        }
+
         const rawSpecialty =
           typeof req.body?.specialty === 'string'
             ? req.body.specialty.trim()

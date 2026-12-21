@@ -1,0 +1,320 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'jiwanarchana@gmail.com';
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidSpecialty(spec) {
+      return spec in [
+        'General Medicine',
+        'Surgery',
+        'Orthopedics',
+        'OBGYN',
+        'Pediatrics',
+        'ICU/Emergency'
+      ];
+    }
+
+    function isValidHospitalMap(data) {
+      return data is map
+        && data.keys().hasOnly([
+          'name',
+          'subtitle',
+          'address',
+          'contact',
+          'consultantName',
+          'qualificationRegNo',
+          'departmentUnit',
+          'preparedBy',
+          'approvedBy'
+        ])
+        && (!('name' in data) || isBoundedString(data.name, 0, 160))
+        && (!('subtitle' in data) || isBoundedString(data.subtitle, 0, 160))
+        && (!('address' in data) || isBoundedString(data.address, 0, 260))
+        && (!('contact' in data) || isBoundedString(data.contact, 0, 80))
+        && (!('consultantName' in data) || isBoundedString(data.consultantName, 0, 120))
+        && (!('qualificationRegNo' in data) || isBoundedString(data.qualificationRegNo, 0, 120))
+        && (!('departmentUnit' in data) || isBoundedString(data.departmentUnit, 0, 120))
+        && (!('preparedBy' in data) || isBoundedString(data.preparedBy, 0, 120))
+        && (!('approvedBy' in data) || isBoundedString(data.approvedBy, 0, 120));
+    }
+
+    function isValidPatientMap(data) {
+      return data is map
+        && data.keys().hasOnly([
+          'name',
+          'ageGender',
+          'crNo',
+          'admissionNo',
+          'ward',
+          'roomBed',
+          'patientCategory',
+          'fatherSpouseName',
+          'occupation',
+          'contactNo',
+          'address',
+          'stateCountry',
+          'admissionDate',
+          'dischargeDate',
+          'dischargeType',
+          'opdDays',
+          'followUpDate'
+        ])
+        && (!('name' in data) || isBoundedString(data.name, 0, 120))
+        && (!('ageGender' in data) || isBoundedString(data.ageGender, 0, 40))
+        && (!('crNo' in data) || isBoundedString(data.crNo, 0, 60))
+        && (!('admissionNo' in data) || isBoundedString(data.admissionNo, 0, 60))
+        && (!('ward' in data) || isBoundedString(data.ward, 0, 60))
+        && (!('roomBed' in data) || isBoundedString(data.roomBed, 0, 60))
+        && (!('patientCategory' in data) || isBoundedString(data.patientCategory, 0, 60))
+        && (!('fatherSpouseName' in data) || isBoundedString(data.fatherSpouseName, 0, 120))
+        && (!('occupation' in data) || isBoundedString(data.occupation, 0, 80))
+        && (!('contactNo' in data) || isBoundedString(data.contactNo, 0, 40))
+        && (!('address' in data) || isBoundedString(data.address, 0, 240))
+        && (!('stateCountry' in data) || isBoundedString(data.stateCountry, 0, 80))
+        && (!('admissionDate' in data) || isBoundedString(data.admissionDate, 0, 30))
+        && (!('dischargeDate' in data) || isBoundedString(data.dischargeDate, 0, 30))
+        && (!('dischargeType' in data) || isBoundedString(data.dischargeType, 0, 60))
+        && (!('opdDays' in data) || isBoundedString(data.opdDays, 0, 80))
+        && (!('followUpDate' in data) || isBoundedString(data.followUpDate, 0, 30));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isBoundedString(data.email, 3, 254)
+        && data.email == request.auth.token.email
+        && isBoundedString(data.displayName, 0, 120)
+        && isBoundedString(data.photoURL, 0, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHospitalProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'subtitle',
+          'address',
+          'contact',
+          'consultantName',
+          'qualificationRegNo',
+          'departmentUnit',
+          'preparedBy',
+          'approvedBy',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'subtitle',
+          'address',
+          'contact',
+          'consultantName',
+          'qualificationRegNo',
+          'departmentUnit',
+          'preparedBy',
+          'approvedBy',
+          'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isBoundedString(data.name, 0, 160)
+        && isBoundedString(data.subtitle, 0, 160)
+        && isBoundedString(data.address, 0, 260)
+        && isBoundedString(data.contact, 0, 80)
+        && isBoundedString(data.consultantName, 0, 120)
+        && isBoundedString(data.qualificationRegNo, 0, 120)
+        && isBoundedString(data.departmentUnit, 0, 120)
+        && isBoundedString(data.preparedBy, 0, 120)
+        && isBoundedString(data.approvedBy, 0, 120)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSummary(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'specialty',
+          'createdBy',
+          'corrected_transcript',
+          'english_discharge_summary',
+          'hindi_patient_guide',
+          'hospitalDetails',
+          'patientDetails',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'specialty',
+          'createdBy',
+          'corrected_transcript',
+          'english_discharge_summary',
+          'hindi_patient_guide',
+          'hospitalDetails',
+          'patientDetails',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isBoundedString(data.title, 1, 120)
+        && isValidSpecialty(data.specialty)
+        && isBoundedString(data.createdBy, 1, 120)
+        && isBoundedString(data.corrected_transcript, 1, 35000)
+        && isBoundedString(data.english_discharge_summary, 1, 45000)
+        && isBoundedString(data.hindi_patient_guide, 1, 45000)
+        && isValidHospitalMap(data.hospitalDetails)
+        && isValidPatientMap(data.patientDetails)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // User profile (PII strictly isolated to owner or verified admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // Doctor's cloud-synced hospital letterhead profile
+      match /hospitalProfile/{profileId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(profileId)
+          && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && profileId == 'default'
+          && isOwner(userId)
+          && isValidHospitalProfile(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && profileId == 'default'
+          && isValidHospitalProfile(incoming(), userId)
+          && isOwner(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'subtitle',
+            'address',
+            'contact',
+            'consultantName',
+            'qualificationRegNo',
+            'departmentUnit',
+            'preparedBy',
+            'approvedBy',
+            'updatedAt'
+          ]);
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(profileId)
+          && (isOwner(userId) || isAdmin());
+      }
+
+      // Doctor's persistent discharge summaries
+      match /summaries/{summaryId} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(summaryId)
+          && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn()
+          && (
+            (isVerifiedUser() && resource.data.ownerId == request.auth.uid && request.auth.uid == userId)
+            || isAdmin()
+          );
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(summaryId)
+          && isOwner(userId)
+          && isValidSummary(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(summaryId)
+          && isValidSummary(incoming(), userId)
+          && isOwner(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'specialty',
+            'corrected_transcript',
+            'english_discharge_summary',
+            'hindi_patient_guide',
+            'hospitalDetails',
+            'patientDetails',
+            'updatedAt'
+          ]);
+        allow delete: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(summaryId)
+          && (isOwner(userId) || isAdmin());
+      }
+    }
+  }
+}

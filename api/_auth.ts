@@ -1,11 +1,74 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
+import { getApp, getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { getClaimedAdminHash, setClaimedAdminHash } from './_store.js';
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const GLOBAL_SECRET_KEY = '__dischai_session_secret_v1__';
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_LENGTH = 128;
+
+export interface AuthContext {
+  authProvider: 'firebase' | 'admin';
+  username: string;
+  uid?: string;
+  email?: string;
+}
+
+let cachedProjectId: string | null | undefined;
+let cachedFirebaseApp: FirebaseAdminApp | null | undefined;
+
+function getFirebaseProjectId(): string | null {
+  if (cachedProjectId !== undefined) return cachedProjectId;
+
+  const envId = process.env.FIREBASE_PROJECT_ID?.trim();
+  if (envId) {
+    cachedProjectId = envId;
+    return envId;
+  }
+
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: unknown;
+      };
+      if (typeof raw.projectId === 'string' && raw.projectId.trim()) {
+        cachedProjectId = raw.projectId.trim();
+        return cachedProjectId;
+      }
+    }
+  } catch (err) {
+    console.warn('Could not read firebase-applet-config.json:', err);
+  }
+
+  cachedProjectId = null;
+  return null;
+}
+
+function getFirebaseAdminApp(): FirebaseAdminApp | null {
+  if (cachedFirebaseApp !== undefined) return cachedFirebaseApp;
+
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    cachedFirebaseApp = null;
+    return null;
+  }
+
+  try {
+    cachedFirebaseApp = getApps().length
+      ? getApp()
+      : initializeApp({ projectId });
+    return cachedFirebaseApp;
+  } catch (err) {
+    console.warn('Could not initialize Firebase Admin SDK:', err);
+    cachedFirebaseApp = null;
+    return null;
+  }
+}
 
 function getSessionSecret(): Buffer {
   const envSecret = process.env.SESSION_SECRET?.trim();
@@ -114,6 +177,46 @@ export function verifyBearerRequest(
   const token = extractBearerToken(req);
   if (!token) return null;
   return verifySessionToken(token);
+}
+
+export async function verifyAnyBearerRequest(
+  req: IncomingMessage
+): Promise<AuthContext | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+
+  // Fast local check for legacy shared admin session token
+  const adminSession = verifySessionToken(token);
+  if (adminSession) {
+    return {
+      authProvider: 'admin',
+      username: adminSession.username,
+    };
+  }
+
+  // Fallback to Firebase ID token verification (no IAM / no checkRevoked)
+  const adminApp = getFirebaseAdminApp();
+  if (!adminApp) return null;
+
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    if (!decoded.uid || decoded.email_verified !== true) {
+      return null;
+    }
+    const email = typeof decoded.email === 'string' ? decoded.email : '';
+    const displayName =
+      typeof decoded.name === 'string' && decoded.name.trim()
+        ? decoded.name.trim()
+        : email || decoded.uid;
+    return {
+      authProvider: 'firebase',
+      uid: decoded.uid,
+      email,
+      username: displayName,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function getAuthStatus(req: IncomingMessage): {

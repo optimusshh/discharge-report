@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   History,
   Loader2,
@@ -19,6 +20,15 @@ import {
   type PatientDetails,
   type Specialty,
 } from './types';
+import { auth } from './lib/firebase';
+import {
+  deleteCloudSummary,
+  listCloudSummaries,
+  loadCloudHospitalProfile,
+  saveCloudHospitalProfile,
+  saveCloudSummary,
+  upsertUserProfile,
+} from './lib/firestoreStore';
 import { AuthGate } from './components/AuthGate';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { ProformaForm } from './components/ProformaForm';
@@ -65,15 +75,57 @@ function loadSavedHospitalDetails(): HospitalDetails {
   }
 }
 
+function hospitalTextSignature(h: HospitalDetails): string {
+  return JSON.stringify({
+    name: h.name.trim(),
+    subtitle: h.subtitle.trim(),
+    address: h.address.trim(),
+    contact: h.contact.trim(),
+    consultantName: h.consultantName.trim(),
+    qualificationRegNo: h.qualificationRegNo.trim(),
+    departmentUnit: h.departmentUnit.trim(),
+    preparedBy: h.preparedBy.trim(),
+    approvedBy: h.approvedBy.trim(),
+  });
+}
+
+function extractReadableError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    try {
+      const parsed = JSON.parse(err.message) as { error?: unknown };
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.toLowerCase().includes('permission')
+          ? 'Could not sync with cloud storage due to permissions. Please sign out and sign in again.'
+          : parsed.error;
+      }
+    } catch {
+      if (err.message.trim()) return err.message;
+    }
+  }
+  return fallback;
+}
+
+function getInitials(label: string): string {
+  const parts = label.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'DR';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
 export default function App() {
+  const [authReady, setAuthReady] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-  // Session bearer token held strictly in JS/React memory (never localStorage/sessionStorage)
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<string>('admin');
+  const [authGateError, setAuthGateError] = useState<string | null>(null);
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  // Legacy shared admin session token held strictly in React memory
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string>('admin');
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   const [specialty, setSpecialty] = useState<Specialty>('General Medicine');
-  // Only hospital letterhead preferences are saved in localStorage (no patient PII)
+  // Hospital letterhead preferences (including logoDataUrl) are cached locally;
+  // text-only fields sync to Firestore for signed-in Google accounts.
   const [hospital, setHospital] = useState<HospitalDetails>(() =>
     loadSavedHospitalDetails()
   );
@@ -94,6 +146,21 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const outputRef = useRef<HTMLDivElement | null>(null);
+  const cloudHospitalReadyRef = useRef(false);
+  const lastSavedHospitalSigRef = useRef('');
+
+  const isFirebaseSignedIn = Boolean(firebaseUser);
+  const isAuthenticated = isFirebaseSignedIn || Boolean(adminToken);
+  const authMode: 'cloud' | 'shared' = isFirebaseSignedIn ? 'cloud' : 'shared';
+
+  const currentUserLabel = isFirebaseSignedIn
+    ? firebaseUser?.displayName || firebaseUser?.email || 'Doctor'
+    : adminUsername;
+  const currentUserPhoto = isFirebaseSignedIn ? firebaseUser?.photoURL || '' : '';
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [currentUserPhoto]);
 
   useEffect(() => {
     try {
@@ -112,16 +179,13 @@ export default function App() {
   }, [audio]);
 
   const loadAuthStatus = useCallback(async () => {
-    setAuthError(null);
     try {
       const response = await fetch('/api/auth/status', { cache: 'no-store' });
+      if (!response.ok) return;
       const data = (await response.json()) as AuthStatus;
-      if (!response.ok) {
-        throw new Error('Could not check sign-in status.');
-      }
       setAuthStatus(data);
     } catch {
-      setAuthError('Unable to reach the server. Please refresh and try again.');
+      // Non-fatal: Google Sign-In still works without legacy admin endpoint status
     }
   }, []);
 
@@ -129,8 +193,100 @@ export default function App() {
     loadAuthStatus();
   }, [loadAuthStatus]);
 
-  const handleUnauthorized = useCallback(() => {
-    setAuthToken(null);
+  const fetchCloudData = useCallback(async (user: User) => {
+    setHistoryLoading(true);
+    try {
+      await upsertUserProfile(user);
+      const [cloudHospital, summaries] = await Promise.all([
+        loadCloudHospitalProfile(user.uid),
+        listCloudSummaries(user.uid),
+      ]);
+      setHistoryItems(summaries);
+
+      if (cloudHospital) {
+        const hasCloudText = Object.values(cloudHospital).some(
+          (val) => typeof val === 'string' && val.trim().length > 0
+        );
+        if (hasCloudText) {
+          setHospital((prev) => {
+            const merged: HospitalDetails = {
+              ...EMPTY_HOSPITAL_DETAILS,
+              ...prev,
+              ...cloudHospital,
+              logoDataUrl: prev.logoDataUrl, // Keep logo strictly local
+            };
+            lastSavedHospitalSigRef.current = hospitalTextSignature(merged);
+            return merged;
+          });
+        } else {
+          lastSavedHospitalSigRef.current = '';
+        }
+      } else {
+        lastSavedHospitalSigRef.current = '';
+      }
+      cloudHospitalReadyRef.current = true;
+    } catch (err: unknown) {
+      setError(
+        extractReadableError(
+          err,
+          'Could not load your saved summaries from cloud storage.'
+        )
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  // Firebase auth state listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        if (!user.emailVerified) {
+          setAuthGateError(
+            'Please verify your Google account email address before signing in.'
+          );
+          await signOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setAuthReady(true);
+          return;
+        }
+        setAuthGateError(null);
+        setAdminToken(null);
+        setFirebaseUser(user);
+        setAuthReady(true);
+        await fetchCloudData(user);
+      } else {
+        cloudHospitalReadyRef.current = false;
+        lastSavedHospitalSigRef.current = '';
+        setFirebaseUser(null);
+        setAuthReady(true);
+      }
+    });
+    return () => unsubscribe();
+  }, [fetchCloudData]);
+
+  // Debounced cloud sync of hospital letterhead text fields (no logo blobs)
+  useEffect(() => {
+    if (!firebaseUser || !cloudHospitalReadyRef.current) return;
+    const sig = hospitalTextSignature(hospital);
+    if (sig === lastSavedHospitalSigRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      const uid = firebaseUser.uid;
+      saveCloudHospitalProfile(uid, hospital)
+        .then(() => {
+          lastSavedHospitalSigRef.current = sig;
+        })
+        .catch((err: unknown) => {
+          console.warn('Could not sync hospital letterhead:', err);
+        });
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [firebaseUser, hospital]);
+
+  const handleAdminUnauthorized = useCallback(() => {
+    setAdminToken(null);
     setHistoryOpen(false);
     setHistoryItems([]);
     setAuthStatus((prev) =>
@@ -146,7 +302,7 @@ export default function App() {
     );
   }, []);
 
-  const fetchHistory = useCallback(
+  const fetchAdminHistory = useCallback(
     async (token: string) => {
       setHistoryLoading(true);
       try {
@@ -155,7 +311,7 @@ export default function App() {
           cache: 'no-store',
         });
         if (response.status === 401) {
-          handleUnauthorized();
+          handleAdminUnauthorized();
           return;
         }
         const data = (await response.json().catch(() => ({}))) as {
@@ -170,13 +326,45 @@ export default function App() {
         setHistoryLoading(false);
       }
     },
-    [handleUnauthorized]
+    [handleAdminUnauthorized]
   );
 
-  const handleAuthenticated = (token: string, username: string) => {
-    setAuthToken(token);
-    setCurrentUser(username);
+  const refreshHistory = useCallback(async () => {
+    if (firebaseUser) {
+      setHistoryLoading(true);
+      try {
+        const items = await listCloudSummaries(firebaseUser.uid);
+        setHistoryItems(items);
+      } catch (err: unknown) {
+        setError(
+          extractReadableError(err, 'Could not refresh saved cloud history.')
+        );
+      } finally {
+        setHistoryLoading(false);
+      }
+      return;
+    }
+    if (adminToken) {
+      await fetchAdminHistory(adminToken);
+    }
+  }, [firebaseUser, adminToken, fetchAdminHistory]);
+
+  const getActiveBearerToken = useCallback(async (): Promise<string | null> => {
+    if (firebaseUser) {
+      try {
+        return await firebaseUser.getIdToken();
+      } catch {
+        return null;
+      }
+    }
+    return adminToken;
+  }, [firebaseUser, adminToken]);
+
+  const handleAdminAuthenticated = (token: string, username: string) => {
+    setAdminToken(token);
+    setAdminUsername(username);
     setError(null);
+    setAuthGateError(null);
     setAuthStatus((prev) =>
       prev
         ? { ...prev, configured: true, needsSetup: false, authenticated: true }
@@ -188,11 +376,14 @@ export default function App() {
             authSource: 'claimed',
           }
     );
-    fetchHistory(token);
+    fetchAdminHistory(token);
   };
 
-  const handleSignOut = () => {
-    setAuthToken(null);
+  const handleSignOut = async () => {
+    const wasFirebase = Boolean(firebaseUser);
+    cloudHospitalReadyRef.current = false;
+    lastSavedHospitalSigRef.current = '';
+    setAdminToken(null);
     setHistoryOpen(false);
     setHistoryItems([]);
     setResult(null);
@@ -202,6 +393,15 @@ export default function App() {
     setAudio(null);
     setPatient(EMPTY_PATIENT_DETAILS);
     setError(null);
+    setAuthGateError(null);
+
+    if (wasFirebase) {
+      try {
+        await signOut(auth);
+      } catch {
+        // Ignore transient sign-out error
+      }
+    }
     loadAuthStatus();
   };
 
@@ -243,14 +443,29 @@ export default function App() {
   };
 
   const handleDeleteHistory = async (id: string) => {
-    if (!authToken) return;
+    if (firebaseUser) {
+      try {
+        await deleteCloudSummary(firebaseUser.uid, id);
+        setHistoryItems((prev) => prev.filter((item) => item.id !== id));
+        if (activeHistoryId === id) {
+          setActiveHistoryId(null);
+        }
+      } catch (err: unknown) {
+        setError(
+          extractReadableError(err, 'Could not delete cloud history entry.')
+        );
+      }
+      return;
+    }
+
+    if (!adminToken) return;
     try {
       const response = await fetch(`/api/history/${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: { Authorization: `Bearer ${adminToken}` },
       });
       if (response.status === 401) {
-        handleUnauthorized();
+        handleAdminUnauthorized();
         return;
       }
       if (response.ok) {
@@ -267,11 +482,17 @@ export default function App() {
   const canGenerate = Boolean(audio || notes.trim().length > 0);
 
   const handleGenerate = async () => {
-    if (!canGenerate || isGenerating || !authToken) return;
+    if (!canGenerate || isGenerating || !isAuthenticated) return;
     setError(null);
     setIsGenerating(true);
 
     try {
+      const token = await getActiveBearerToken();
+      if (!token) {
+        setError('Your session has expired. Please sign in again.');
+        return;
+      }
+
       let response: Response;
       if (audio) {
         const formData = new FormData();
@@ -283,7 +504,7 @@ export default function App() {
         formData.append('audio', audio.blob, audio.name);
         response = await fetch('/api/generate-summary', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}` },
+          headers: { Authorization: `Bearer ${token}` },
           body: formData,
         });
       } else {
@@ -291,7 +512,7 @@ export default function App() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
             specialty,
@@ -304,7 +525,11 @@ export default function App() {
       }
 
       if (response.status === 401) {
-        handleUnauthorized();
+        if (!firebaseUser) {
+          handleAdminUnauthorized();
+        } else {
+          setError('Session expired. Please sign out and sign in with Google again.');
+        }
         return;
       }
 
@@ -334,15 +559,40 @@ export default function App() {
         );
       }
 
-      setResult({
+      const generated: DischargeResult = {
         corrected_transcript: payload.corrected_transcript,
         english_discharge_summary: payload.english_discharge_summary,
         hindi_patient_guide: payload.hindi_patient_guide,
-      });
-      setEditedTranscript(payload.corrected_transcript);
+      };
+
+      setResult(generated);
+      setEditedTranscript(generated.corrected_transcript);
       setActiveTab('english');
 
-      if (payload.historyItem) {
+      if (firebaseUser) {
+        try {
+          const saved = await saveCloudSummary({
+            uid: firebaseUser.uid,
+            createdBy: currentUserLabel,
+            specialty,
+            result: generated,
+            hospital,
+            patient,
+          });
+          setActiveHistoryId(saved.id);
+          setHistoryItems((prev) => [
+            saved,
+            ...prev.filter((item) => item.id !== saved.id),
+          ]);
+        } catch (saveErr: unknown) {
+          setError(
+            extractReadableError(
+              saveErr,
+              'Summary generated, but could not save to cloud history.'
+            )
+          );
+        }
+      } else if (payload.historyItem) {
         setActiveHistoryId(payload.historyItem.id);
         setHistoryItems((prev) => [
           payload.historyItem!,
@@ -367,29 +617,39 @@ export default function App() {
   };
 
   const handleRegenerateFromTranscript = async () => {
-    if (!editedTranscript.trim() || isRegenerating || !authToken) return;
+    if (!editedTranscript.trim() || isRegenerating || !isAuthenticated) return;
     setError(null);
     setIsRegenerating(true);
 
     try {
+      const token = await getActiveBearerToken();
+      if (!token) {
+        setError('Your session has expired. Please sign in again.');
+        return;
+      }
+
       const response = await fetch('/api/generate-summary', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           specialty,
           notes: editedTranscript.trim(),
           mode: 'regenerate',
-          historyId: activeHistoryId || undefined,
+          historyId: !firebaseUser ? activeHistoryId || undefined : undefined,
           hospitalDetails: hospital,
           patientDetails: patient,
         }),
       });
 
       if (response.status === 401) {
-        handleUnauthorized();
+        if (!firebaseUser) {
+          handleAdminUnauthorized();
+        } else {
+          setError('Session expired. Please sign out and sign in with Google again.');
+        }
         return;
       }
 
@@ -419,14 +679,43 @@ export default function App() {
         );
       }
 
-      setResult({
+      const generated: DischargeResult = {
         corrected_transcript: payload.corrected_transcript,
         english_discharge_summary: payload.english_discharge_summary,
         hindi_patient_guide: payload.hindi_patient_guide,
-      });
-      setEditedTranscript(payload.corrected_transcript);
+      };
 
-      if (payload.historyItem) {
+      setResult(generated);
+      setEditedTranscript(generated.corrected_transcript);
+
+      if (firebaseUser) {
+        try {
+          const saved = await saveCloudSummary({
+            uid: firebaseUser.uid,
+            createdBy: currentUserLabel,
+            specialty,
+            result: generated,
+            hospital,
+            patient,
+            existingId: activeHistoryId,
+          });
+          setActiveHistoryId(saved.id);
+          setHistoryItems((prev) => {
+            const exists = prev.some((i) => i.id === saved.id);
+            if (exists) {
+              return [saved, ...prev.filter((i) => i.id !== saved.id)];
+            }
+            return [saved, ...prev];
+          });
+        } catch (saveErr: unknown) {
+          setError(
+            extractReadableError(
+              saveErr,
+              'Summary updated, but could not sync changes to cloud history.'
+            )
+          );
+        }
+      } else if (payload.historyItem) {
         setActiveHistoryId(payload.historyItem.id);
         setHistoryItems((prev) => {
           const exists = prev.some((i) => i.id === payload.historyItem!.id);
@@ -449,7 +738,7 @@ export default function App() {
     }
   };
 
-  if (!authStatus && !authError) {
+  if (!authReady) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F6F9F9] text-[#0D7A75]">
         <Loader2 className="h-6 w-6 animate-spin" aria-label="Loading DischAI" />
@@ -457,32 +746,16 @@ export default function App() {
     );
   }
 
-  if (authError && !authStatus) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F6F9F9] px-4 text-center">
-        <p className="text-sm font-semibold text-[#0F2A2E]">{authError}</p>
-        <button
-          type="button"
-          onClick={loadAuthStatus}
-          className="mt-4 min-h-[44px] rounded-xl bg-[#0D7A75] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0A615D] cursor-pointer"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  if (!authToken && authStatus) {
+  if (!isAuthenticated) {
     return (
       <>
         <AuthGate
           authStatus={authStatus}
-          onAuthenticated={handleAuthenticated}
+          onAdminAuthenticated={handleAdminAuthenticated}
+          externalError={authGateError}
           onSwitchToLogin={() =>
             setAuthStatus((prev) =>
-              prev
-                ? { ...prev, configured: true, needsSetup: false }
-                : prev
+              prev ? { ...prev, configured: true, needsSetup: false } : prev
             )
           }
         />
@@ -515,7 +788,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setHistoryOpen(true);
-                if (authToken) fetchHistory(authToken);
+                refreshHistory();
               }}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#DCE5E5] bg-white px-3 py-2 text-xs font-semibold text-[#0F2A2E] transition-colors hover:border-[#C4E0DE] hover:bg-[#E8F4F3]/60 whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -528,11 +801,30 @@ export default function App() {
 
             <PWAInstallButton />
 
+            {isFirebaseSignedIn && (
+              <div
+                title={currentUserLabel}
+                className="hidden sm:flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#DCE5E5] bg-[#E8F4F3] text-[11px] font-bold text-[#0D7A75]"
+              >
+                {currentUserPhoto && !avatarFailed ? (
+                  <img
+                    src={currentUserPhoto}
+                    alt={currentUserLabel}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span>{getInitials(currentUserLabel)}</span>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleSignOut}
-              title={`Sign out (${currentUser})`}
-              aria-label={`Sign out (${currentUser})`}
+              title={`Sign out (${currentUserLabel})`}
+              aria-label={`Sign out (${currentUserLabel})`}
               className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#DCE5E5] bg-white px-2.5 py-2 text-xs font-semibold text-[#4B6367] transition-colors hover:border-[#F2C6C6] hover:bg-[#FDF0F0] hover:text-[#9A2525] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogOut className="h-4 w-4" aria-hidden="true" />
@@ -550,8 +842,9 @@ export default function App() {
             <h1 className="text-sm font-semibold text-[#0F2A2E]">
               Select Specialty
             </h1>
-            <span className="text-xs text-[#667E82] hidden sm:inline">
-              Signed in as {currentUser} · Shared team history active
+            <span className="text-xs text-[#667E82] hidden sm:inline truncate max-w-sm">
+              Signed in as {currentUserLabel}
+              {isFirebaseSignedIn ? ' · Cloud sync active' : ' · Shared team history active'}
             </span>
           </div>
           <div
@@ -647,9 +940,11 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-center gap-2 px-4 py-4 text-center text-xs text-[#4B6367] sm:px-6 lg:px-8">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[#0D7A75]" aria-hidden="true" />
           <p>
-            Audio is processed securely and never stored on our servers.
-            Generated summaries appear in shared team history. Always review
-            clinical outputs before signing.
+            Audio is processed securely and never stored on our servers.{' '}
+            {isFirebaseSignedIn
+              ? 'Your summaries are saved securely to your Google account.'
+              : 'Generated summaries appear in shared team history.'}{' '}
+            Always review clinical outputs before signing.
           </p>
         </div>
       </footer>
@@ -660,9 +955,10 @@ export default function App() {
         items={historyItems}
         activeId={activeHistoryId}
         loading={historyLoading}
-        onRefresh={() => authToken && fetchHistory(authToken)}
+        onRefresh={refreshHistory}
         onSelect={handleSelectHistory}
         onDelete={handleDeleteHistory}
+        mode={authMode}
       />
 
       <OfflineIndicator />
