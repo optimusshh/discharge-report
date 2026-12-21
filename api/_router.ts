@@ -25,8 +25,8 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_AUDIO_BYTES,
-    fields: 10,
-    fieldSize: 100 * 1024,
+    fields: 20,
+    fieldSize: 512 * 1024, // Allows hospitalDetails with base64 logo + clinical notes
   },
 });
 
@@ -111,10 +111,21 @@ export function createApiApp(): express.Express {
               });
               return;
             }
-            res.status(400).json({ error: 'Unable to read uploaded audio file.' });
+            if (err.code === 'LIMIT_FIELD_VALUE') {
+              res.status(413).json({
+                error:
+                  'Hospital logo or clinical notes are too large. Please use a smaller logo image.',
+              });
+              return;
+            }
+            console.error('Multer upload error:', err.code, err.field);
+            res.status(400).json({
+              error: `Unable to read uploaded audio file (${err.code}).`,
+            });
             return;
           }
           if (err) {
+            console.error('Unexpected upload error:', err);
             res.status(400).json({ error: 'Invalid upload request.' });
             return;
           }
