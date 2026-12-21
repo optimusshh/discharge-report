@@ -152,4 +152,19 @@
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+
+  .proforma-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 6pt 12pt !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .signature-row {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
 }

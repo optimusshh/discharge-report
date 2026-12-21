@@ -10,6 +10,8 @@ import {
   ALLOWED_SPECIALTIES,
   MAX_AUDIO_BYTES,
   generateClinicalSummary,
+  sanitizeHospitalDetails,
+  sanitizePatientDetails,
   type SummaryResult,
 } from './_clinical.js';
 import {
@@ -123,10 +125,15 @@ export function createApiApp(): express.Express {
       }
     },
     async (req: Request, res: Response) => {
+      const hospitalDetails = sanitizeHospitalDetails(req.body?.hospitalDetails);
+      const patientDetails = sanitizePatientDetails(req.body?.patientDetails);
+
       const { status, body } = await generateClinicalSummary({
         rawSpecialty: req.body?.specialty,
         rawNotes: req.body?.notes,
         rawMode: req.body?.mode,
+        hospitalDetails,
+        patientDetails,
         audioFile: req.file,
       });
 
@@ -150,16 +157,22 @@ export function createApiApp(): express.Express {
           mode === 'regenerate' && /^[0-9a-f-]{8,64}$/i.test(rawHistoryId)
             ? updateHistoryItem(rawHistoryId, {
                 specialty,
+                hospitalDetails,
+                patientDetails,
                 result: body as SummaryResult,
               }) ??
               addHistoryItem({
                 specialty,
                 createdBy,
+                hospitalDetails,
+                patientDetails,
                 result: body as SummaryResult,
               })
             : addHistoryItem({
                 specialty,
                 createdBy,
+                hospitalDetails,
+                patientDetails,
                 result: body as SummaryResult,
               });
 

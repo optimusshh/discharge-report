@@ -7,20 +7,63 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import {
+  EMPTY_HOSPITAL_DETAILS,
+  EMPTY_PATIENT_DETAILS,
   SPECIALTIES,
   type AudioAttachment,
   type AuthStatus,
   type DischargeResult,
   type HistoryItem,
+  type HospitalDetails,
   type OutputTab,
+  type PatientDetails,
   type Specialty,
 } from './types';
 import { AuthGate } from './components/AuthGate';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { ProformaForm } from './components/ProformaForm';
 import { VoiceRecorderCard } from './components/VoiceRecorderCard';
 import { OutputPanel } from './components/OutputPanel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+const HOSPITAL_PREF_KEY = 'dischai_hospital_letterhead_v1';
+
+function loadSavedHospitalDetails(): HospitalDetails {
+  try {
+    const raw = localStorage.getItem(HOSPITAL_PREF_KEY);
+    if (!raw) return EMPTY_HOSPITAL_DETAILS;
+    const parsed = JSON.parse(raw) as Partial<HospitalDetails>;
+    const rawLogo =
+      typeof parsed.logoDataUrl === 'string' ? parsed.logoDataUrl : '';
+    const safeLogo =
+      rawLogo.length <= 170_000 &&
+      /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawLogo)
+        ? rawLogo
+        : '';
+    return {
+      name: typeof parsed.name === 'string' ? parsed.name : '',
+      subtitle: typeof parsed.subtitle === 'string' ? parsed.subtitle : '',
+      address: typeof parsed.address === 'string' ? parsed.address : '',
+      contact: typeof parsed.contact === 'string' ? parsed.contact : '',
+      logoDataUrl: safeLogo,
+      consultantName:
+        typeof parsed.consultantName === 'string' ? parsed.consultantName : '',
+      qualificationRegNo:
+        typeof parsed.qualificationRegNo === 'string'
+          ? parsed.qualificationRegNo
+          : '',
+      departmentUnit:
+        typeof parsed.departmentUnit === 'string' ? parsed.departmentUnit : '',
+      preparedBy:
+        typeof parsed.preparedBy === 'string' ? parsed.preparedBy : '',
+      approvedBy:
+        typeof parsed.approvedBy === 'string' ? parsed.approvedBy : '',
+    };
+  } catch {
+    return EMPTY_HOSPITAL_DETAILS;
+  }
+}
 
 export default function App() {
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -30,6 +73,12 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<string>('admin');
 
   const [specialty, setSpecialty] = useState<Specialty>('General Medicine');
+  // Only hospital letterhead preferences are saved in localStorage (no patient PII)
+  const [hospital, setHospital] = useState<HospitalDetails>(() =>
+    loadSavedHospitalDetails()
+  );
+  const [patient, setPatient] = useState<PatientDetails>(EMPTY_PATIENT_DETAILS);
+
   const [audio, setAudio] = useState<AudioAttachment | null>(null);
   const [notes, setNotes] = useState('');
   const [result, setResult] = useState<DischargeResult | null>(null);
@@ -45,6 +94,14 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const outputRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HOSPITAL_PREF_KEY, JSON.stringify(hospital));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [hospital]);
 
   useEffect(() => {
     return () => {
@@ -143,6 +200,7 @@ export default function App() {
     setEditedTranscript('');
     setNotes('');
     setAudio(null);
+    setPatient(EMPTY_PATIENT_DETAILS);
     setError(null);
     loadAuthStatus();
   };
@@ -151,6 +209,22 @@ export default function App() {
     setActiveHistoryId(item.id);
     if (SPECIALTIES.includes(item.specialty as Specialty)) {
       setSpecialty(item.specialty as Specialty);
+    }
+    if (item.hospitalDetails) {
+      setHospital((prev) => ({
+        ...EMPTY_HOSPITAL_DETAILS,
+        ...prev,
+        ...item.hospitalDetails,
+        logoDataUrl: item.hospitalDetails?.logoDataUrl || prev.logoDataUrl,
+      }));
+    }
+    if (item.patientDetails) {
+      setPatient({
+        ...EMPTY_PATIENT_DETAILS,
+        ...item.patientDetails,
+      });
+    } else {
+      setPatient(EMPTY_PATIENT_DETAILS);
     }
     setResult({
       corrected_transcript: item.corrected_transcript,
@@ -204,6 +278,8 @@ export default function App() {
         formData.append('specialty', specialty);
         formData.append('notes', notes.trim());
         formData.append('mode', 'initial');
+        formData.append('hospitalDetails', JSON.stringify(hospital));
+        formData.append('patientDetails', JSON.stringify(patient));
         formData.append('audio', audio.blob, audio.name);
         response = await fetch('/api/generate-summary', {
           method: 'POST',
@@ -221,6 +297,8 @@ export default function App() {
             specialty,
             notes: notes.trim(),
             mode: 'initial',
+            hospitalDetails: hospital,
+            patientDetails: patient,
           }),
         });
       }
@@ -305,6 +383,8 @@ export default function App() {
           notes: editedTranscript.trim(),
           mode: 'regenerate',
           historyId: activeHistoryId || undefined,
+          hospitalDetails: hospital,
+          patientDetails: patient,
         }),
       });
 
@@ -369,7 +449,6 @@ export default function App() {
     }
   };
 
-  // Loading auth status
   if (!authStatus && !authError) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F6F9F9] text-[#0D7A75]">
@@ -393,7 +472,6 @@ export default function App() {
     );
   }
 
-  // Gate unauthenticated users with login / first-run setup
   if (!authToken && authStatus) {
     return (
       <>
@@ -505,8 +583,17 @@ export default function App() {
 
         {/* Two-column desktop layout / Single-column mobile flow */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start print:block">
-          {/* Left Column: Dictation, Upload, Notes & Primary Generate CTA */}
-          <div className="no-print space-y-4 lg:col-span-5 lg:sticky lg:top-20">
+          {/* Left Column: Hospital/Patient Proforma + Dictation + Generate CTA */}
+          <div className="no-print space-y-4 lg:col-span-5">
+            <ProformaForm
+              specialty={specialty}
+              hospital={hospital}
+              onHospitalChange={setHospital}
+              patient={patient}
+              onPatientChange={setPatient}
+              disabled={isGenerating || isRegenerating}
+            />
+
             <VoiceRecorderCard
               audio={audio}
               onAudioChange={setAudio}
@@ -536,9 +623,11 @@ export default function App() {
           </div>
 
           {/* Right Column: Two-Step Review + Dual Outputs */}
-          <div ref={outputRef} className="lg:col-span-7 print:w-full">
+          <div ref={outputRef} className="lg:col-span-7 lg:sticky lg:top-20 print:static print:w-full">
             <OutputPanel
               specialty={specialty}
+              hospital={hospital}
+              patient={patient}
               result={result}
               editedTranscript={editedTranscript}
               onTranscriptChange={setEditedTranscript}

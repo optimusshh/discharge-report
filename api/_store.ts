@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { SummaryResult } from './_clinical.js';
+import type {
+  HospitalDetailsPayload,
+  PatientDetailsPayload,
+  SummaryResult,
+} from './_clinical.js';
 
 export interface HistoryItem extends SummaryResult {
   id: string;
@@ -10,6 +14,8 @@ export interface HistoryItem extends SummaryResult {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  hospitalDetails?: HospitalDetailsPayload;
+  patientDetails?: PatientDetailsPayload;
 }
 
 export interface ClaimedAdminHash {
@@ -80,7 +86,7 @@ function getGlobalState(): PersistedState {
       }
     }
   } catch {
-    // Ephemeral / read-only filesystem (e.g., serverless): continue with in-memory store
+    // Ephemeral / read-only filesystem: continue with in-memory store
   }
 
   g[GLOBAL_STORE_KEY] = initial;
@@ -99,27 +105,33 @@ function persistState(state: PersistedState): void {
     });
     fs.renameSync(tmpFile, STORE_FILE);
   } catch {
-    // Read-only filesystem (e.g., Vercel serverless): in-memory state still works for warm instance
+    // Read-only filesystem (e.g. serverless)
   }
 }
 
 export function deriveCaseTitle(
   englishSummary: string,
   transcript: string,
-  specialty: string
+  specialty: string,
+  patientDetails?: PatientDetailsPayload
 ): string {
-  // Prefer the first non-empty line under "## Final Diagnosis"
+  const patientName = patientDetails?.name?.trim();
   const diagMatch = englishSummary.match(
     /##\s*Final Diagnosis\s*\n+([\s\S]*?)(?:\n+##|\s*$)/i
   );
-  if (diagMatch?.[1]) {
-    const firstLine = diagMatch[1]
-      .split('\n')
-      .map((line) => line.replace(/^[-*•\d.)\s]+/, '').replace(/\*\*/g, '').trim())
-      .find((line) => line.length > 0 && !/^not specified$/i.test(line));
-    if (firstLine) {
-      return firstLine.slice(0, 72);
-    }
+  const diagLine = diagMatch?.[1]
+    ?.split('\n')
+    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').replace(/\*\*/g, '').trim())
+    .find((line) => line.length > 0 && !/^not specified$/i.test(line));
+
+  if (patientName && diagLine) {
+    return `${patientName} — ${diagLine}`.slice(0, 80);
+  }
+  if (patientName) {
+    return `${patientName} (${specialty})`.slice(0, 80);
+  }
+  if (diagLine) {
+    return diagLine.slice(0, 72);
   }
 
   const cleanTranscript = transcript.replace(/\s+/g, ' ').trim();
@@ -139,7 +151,7 @@ export function getClaimedAdminHash(): ClaimedAdminHash | null {
 export function setClaimedAdminHash(record: ClaimedAdminHash): boolean {
   const state = getGlobalState();
   if (state.adminHash) {
-    return false; // Already claimed — atomic lock
+    return false;
   }
   state.adminHash = record;
   persistState(state);
@@ -154,6 +166,8 @@ export function addHistoryItem(params: {
   specialty: string;
   createdBy: string;
   result: SummaryResult;
+  hospitalDetails?: HospitalDetailsPayload;
+  patientDetails?: PatientDetailsPayload;
 }): HistoryItem {
   const state = getGlobalState();
   const now = new Date().toISOString();
@@ -162,12 +176,15 @@ export function addHistoryItem(params: {
     title: deriveCaseTitle(
       params.result.english_discharge_summary,
       params.result.corrected_transcript,
-      params.specialty
+      params.specialty,
+      params.patientDetails
     ),
     specialty: params.specialty,
     createdBy: params.createdBy,
     createdAt: now,
     updatedAt: now,
+    hospitalDetails: params.hospitalDetails,
+    patientDetails: params.patientDetails,
     corrected_transcript: params.result.corrected_transcript,
     english_discharge_summary: params.result.english_discharge_summary,
     hindi_patient_guide: params.result.hindi_patient_guide,
@@ -183,19 +200,29 @@ export function updateHistoryItem(
   params: {
     specialty: string;
     result: SummaryResult;
+    hospitalDetails?: HospitalDetailsPayload;
+    patientDetails?: PatientDetailsPayload;
   }
 ): HistoryItem | null {
   const state = getGlobalState();
   const idx = state.history.findIndex((entry) => entry.id === id);
   if (idx === -1) return null;
 
+  const hospitalDetails =
+    params.hospitalDetails ?? state.history[idx].hospitalDetails;
+  const patientDetails =
+    params.patientDetails ?? state.history[idx].patientDetails;
+
   const updated: HistoryItem = {
     ...state.history[idx],
     specialty: params.specialty,
+    hospitalDetails,
+    patientDetails,
     title: deriveCaseTitle(
       params.result.english_discharge_summary,
       params.result.corrected_transcript,
-      params.specialty
+      params.specialty,
+      patientDetails
     ),
     updatedAt: new Date().toISOString(),
     corrected_transcript: params.result.corrected_transcript,

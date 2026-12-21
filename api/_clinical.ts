@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { GoogleGenAI } from '@google/genai';
 
-export const MAX_AUDIO_BYTES = 20 * 1024 * 1024; // 20 MB server limit (Vercel Hobby serverless body limit is ~4.5 MB)
+export const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 export const MAX_TEXT_LENGTH = 30000;
 
 export const ALLOWED_SPECIALTIES = new Set([
@@ -28,7 +28,7 @@ export const OUTPUT_SCHEMA = {
     english_discharge_summary: {
       type: 'string' as const,
       description:
-        'Formal Hospital Discharge Summary in well-structured Markdown with exact sections: Patient Details, Final Diagnosis, Presenting Complaints, Hospital Course & Procedures, Condition at Discharge, Discharge Medications (clean Markdown table with columns: Drug & Generic Salt | Dose | Route | Frequency | Duration), and Follow-up & Red Flags. Use "Not specified" for missing fields.',
+        'Formal Hospital Discharge Summary body in well-structured Markdown with sections: Final Diagnosis, Chief Complaints, History of Present Illness & Examination, Hospital Course & Procedures, Condition at Discharge, Discharge Medications (Markdown table: Drug & Generic Salt | Dose | Route | Frequency | Duration), and Follow-up & Red Flags. Do NOT repeat the hospital letterhead or patient proforma grid since those are rendered above the summary.',
     },
     hindi_patient_guide: {
       type: 'string' as const,
@@ -49,10 +49,109 @@ export interface SummaryResult {
   hindi_patient_guide: string;
 }
 
+export interface HospitalDetailsPayload {
+  name?: string;
+  subtitle?: string;
+  address?: string;
+  contact?: string;
+  logoDataUrl?: string;
+  consultantName?: string;
+  qualificationRegNo?: string;
+  departmentUnit?: string;
+  preparedBy?: string;
+  approvedBy?: string;
+}
+
+export interface PatientDetailsPayload {
+  name?: string;
+  ageGender?: string;
+  crNo?: string;
+  admissionNo?: string;
+  ward?: string;
+  roomBed?: string;
+  patientCategory?: string;
+  fatherSpouseName?: string;
+  occupation?: string;
+  contactNo?: string;
+  address?: string;
+  stateCountry?: string;
+  admissionDate?: string;
+  dischargeDate?: string;
+  dischargeType?: string;
+  opdDays?: string;
+  followUpDate?: string;
+}
+
 export interface AudioInput {
   buffer: Buffer;
   mimetype: string;
   originalname: string;
+}
+
+function cleanStr(val: unknown, maxLen = 200): string {
+  return typeof val === 'string' ? val.trim().slice(0, maxLen) : '';
+}
+
+function safeParseObject(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+}
+
+export function sanitizeHospitalDetails(raw: unknown): HospitalDetailsPayload {
+  const obj = safeParseObject(raw);
+  const rawLogo = typeof obj.logoDataUrl === 'string' ? obj.logoDataUrl.trim() : '';
+  // Strictly allow only raster PNG/JPEG/WebP data URIs (never SVG or javascript:)
+  const safeLogo =
+    rawLogo.length <= 170_000 &&
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawLogo)
+      ? rawLogo
+      : '';
+
+  return {
+    name: cleanStr(obj.name, 160),
+    subtitle: cleanStr(obj.subtitle, 160),
+    address: cleanStr(obj.address, 260),
+    contact: cleanStr(obj.contact, 80),
+    logoDataUrl: safeLogo,
+    consultantName: cleanStr(obj.consultantName, 120),
+    qualificationRegNo: cleanStr(obj.qualificationRegNo, 120),
+    departmentUnit: cleanStr(obj.departmentUnit, 120),
+    preparedBy: cleanStr(obj.preparedBy, 120),
+    approvedBy: cleanStr(obj.approvedBy, 120),
+  };
+}
+
+export function sanitizePatientDetails(raw: unknown): PatientDetailsPayload {
+  const obj = safeParseObject(raw);
+  return {
+    name: cleanStr(obj.name, 120),
+    ageGender: cleanStr(obj.ageGender, 40),
+    crNo: cleanStr(obj.crNo, 60),
+    admissionNo: cleanStr(obj.admissionNo, 60),
+    ward: cleanStr(obj.ward, 60),
+    roomBed: cleanStr(obj.roomBed, 60),
+    patientCategory: cleanStr(obj.patientCategory, 60),
+    fatherSpouseName: cleanStr(obj.fatherSpouseName, 120),
+    occupation: cleanStr(obj.occupation, 80),
+    contactNo: cleanStr(obj.contactNo, 40),
+    address: cleanStr(obj.address, 240),
+    stateCountry: cleanStr(obj.stateCountry, 80),
+    admissionDate: cleanStr(obj.admissionDate, 30),
+    dischargeDate: cleanStr(obj.dischargeDate, 30),
+    dischargeType: cleanStr(obj.dischargeType, 60),
+    opdDays: cleanStr(obj.opdDays, 80),
+    followUpDate: cleanStr(obj.followUpDate, 30),
+  };
 }
 
 export function getGeminiClient(): GoogleGenAI {
@@ -171,6 +270,8 @@ export async function generateClinicalSummary(params: {
   rawSpecialty: unknown;
   rawNotes: unknown;
   rawMode: unknown;
+  hospitalDetails?: HospitalDetailsPayload;
+  patientDetails?: PatientDetailsPayload;
   audioFile?: AudioInput;
 }): Promise<{ status: number; body: SummaryResult | { error: string } }> {
   try {
@@ -210,21 +311,45 @@ export async function generateClinicalSummary(params: {
 
     const ai = getGeminiClient();
 
+    const contextLines: string[] = [];
+    if (params.hospitalDetails?.name) {
+      contextLines.push(`Hospital: ${params.hospitalDetails.name}`);
+    }
+    if (params.hospitalDetails?.consultantName) {
+      contextLines.push(`Consultant: ${params.hospitalDetails.consultantName}`);
+    }
+    if (params.patientDetails?.name) {
+      contextLines.push(`Patient Name: ${params.patientDetails.name}`);
+    }
+    if (params.patientDetails?.ageGender) {
+      contextLines.push(`Age / Gender: ${params.patientDetails.ageGender}`);
+    }
+    if (params.patientDetails?.dischargeType) {
+      contextLines.push(`Discharge Type: ${params.patientDetails.dischargeType}`);
+    }
+    if (params.patientDetails?.followUpDate) {
+      contextLines.push(`Follow-up Date: ${params.patientDetails.followUpDate}`);
+    }
+
     const formattingPrompt = [
       `Specialty Department: ${specialty}`,
+      contextLines.length > 0
+        ? `Provided Proforma Context (already printed in the PDF header — do NOT repeat as a Patient Details section or contradict it):\n${contextLines.join(' | ')}`
+        : 'No pre-filled proforma header provided; include any spoken demographics cleanly where relevant.',
+      '',
       mode === 'regenerate'
         ? 'The doctor has reviewed and edited the verified clinical transcript below. Keep corrected_transcript closely aligned with this verified transcript and regenerate both the English Discharge Summary and the Patient Guide (Hindi) accurately from it.'
         : 'Process the provided clinical input (audio and/or written notes) into the required structured JSON.',
       '',
       'Required Markdown structure for `english_discharge_summary`:',
-      'Use clean level-2 headings (##) in this order:',
-      '1. ## Patient Details (include Name, Age / Sex, UHID / IP No., Admission Date, Discharge Date, Attending Consultant — write "Not specified" for any field not mentioned)',
-      '2. ## Final Diagnosis',
-      '3. ## Presenting Complaints',
-      '4. ## Hospital Course & Procedures (include expanded abbreviations and relevant examination/lab values only if mentioned)',
+      'The official Hospital Letterhead, 3-column Patient Proforma Grid, and Signature Block are already rendered automatically around this body. Start directly with these level-2 headings (##) in order:',
+      '1. ## Final Diagnosis',
+      '2. ## Chief Complaints',
+      '3. ## History of Present Illness & Examination (include Past/Personal/Medical/Family history and O/E findings only if mentioned; write "Not specified" if absent)',
+      '4. ## Hospital Course & Procedures (include investigations, procedures, and expanded abbreviations only if mentioned)',
       '5. ## Condition at Discharge',
       '6. ## Discharge Medications (MUST be a Markdown table with columns: | Drug & Generic Salt | Dose | Route | Frequency | Duration | — normalize Indian pharma brands with generic salt in parentheses; write "Not specified" if none mentioned)',
-      '7. ## Follow-up & Red Flags',
+      '7. ## Follow-up & Red Flags (include provided follow-up date if any, OPD days if mentioned, and warning signs)',
       '',
       'Required Markdown structure for `hindi_patient_guide`:',
       'Write in simple, warm, empathetic Devanagari Hindi so the patient and family can easily follow discharge instructions:',
