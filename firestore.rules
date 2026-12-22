@@ -9,7 +9,7 @@ service cloud.firestore {
 
     // Shared hardened primitives
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -204,9 +204,9 @@ service cloud.firestore {
         && isBoundedString(data.title, 1, 120)
         && isValidSpecialty(data.specialty)
         && isBoundedString(data.createdBy, 1, 120)
-        && isBoundedString(data.corrected_transcript, 1, 35000)
-        && isBoundedString(data.english_discharge_summary, 1, 45000)
-        && isBoundedString(data.hindi_patient_guide, 1, 45000)
+        && isBoundedString(data.corrected_transcript, 0, 35000)
+        && isBoundedString(data.english_discharge_summary, 0, 45000)
+        && isBoundedString(data.hindi_patient_guide, 0, 45000)
         && isValidHospitalMap(data.hospitalDetails)
         && isValidPatientMap(data.patientDetails)
         && data.createdAt is timestamp

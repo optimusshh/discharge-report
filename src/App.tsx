@@ -92,11 +92,24 @@ function hospitalTextSignature(h: HospitalDetails): string {
 function extractReadableError(err: unknown, fallback: string): string {
   if (err instanceof Error) {
     try {
-      const parsed = JSON.parse(err.message) as { error?: unknown };
+      const parsed = JSON.parse(err.message) as {
+        error?: unknown;
+        operationType?: unknown;
+        path?: unknown;
+      };
       if (typeof parsed.error === 'string' && parsed.error.trim()) {
-        return parsed.error.toLowerCase().includes('permission')
-          ? 'Could not sync with cloud storage due to permissions. Please sign out and sign in again.'
-          : parsed.error;
+        if (parsed.error.toLowerCase().includes('permission')) {
+          const op =
+            typeof parsed.operationType === 'string'
+              ? parsed.operationType
+              : 'access';
+          const target =
+            typeof parsed.path === 'string'
+              ? parsed.path.split('/').filter(Boolean).filter((_, i) => i % 2 === 0).join('/')
+              : 'cloud storage';
+          return `Cloud storage permission denied (${op} on ${target}). Please sign out and sign in again.`;
+        }
+        return parsed.error;
       }
     } catch {
       if (err.message.trim()) return err.message;

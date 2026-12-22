@@ -237,7 +237,10 @@ export async function saveCloudSummary(params: {
     specialty,
     patient
   );
-  const createdBy = clamp(params.createdBy || auth.currentUser?.email || 'doctor', 120);
+  const createdBy =
+    clamp(params.createdBy, 120) ||
+    clamp(auth.currentUser?.email || '', 120) ||
+    'doctor';
   const corrected_transcript = clamp(result.corrected_transcript, 35000);
   const english_discharge_summary = clamp(result.english_discharge_summary, 45000);
   const hindi_patient_guide = clamp(result.hindi_patient_guide, 45000);
