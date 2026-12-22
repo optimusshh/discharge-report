@@ -1,15 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { IncomingMessage } from 'node:http';
-import { getApp, getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import { getClaimedAdminHash, setClaimedAdminHash } from './_store.js';
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const GLOBAL_SECRET_KEY = '__dischai_session_secret_v1__';
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_LENGTH = 128;
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const DEFAULT_CERTS_TTL_MS = 60 * 60 * 1000; // 1 hour fallback
 
 export interface AuthContext {
   authProvider: 'firebase' | 'admin';
@@ -18,56 +20,165 @@ export interface AuthContext {
   email?: string;
 }
 
+interface CertCache {
+  certs: Record<string, string>;
+  expiresAt: number;
+}
+
 let cachedProjectId: string | null | undefined;
-let cachedFirebaseApp: FirebaseAdminApp | null | undefined;
+let certCache: CertCache | null = null;
 
 function getFirebaseProjectId(): string | null {
   if (cachedProjectId !== undefined) return cachedProjectId;
 
-  const envId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const envId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim();
   if (envId) {
     cachedProjectId = envId;
     return envId;
   }
 
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
-        projectId?: unknown;
-      };
-      if (typeof raw.projectId === 'string' && raw.projectId.trim()) {
-        cachedProjectId = raw.projectId.trim();
-        return cachedProjectId;
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'firebase-applet-config.json'),
+  ];
+
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+          projectId?: unknown;
+        };
+        if (typeof raw.projectId === 'string' && raw.projectId.trim()) {
+          cachedProjectId = raw.projectId.trim();
+          return cachedProjectId;
+        }
       }
+    } catch (err) {
+      console.warn('Could not read firebase-applet-config.json:', err);
     }
-  } catch (err) {
-    console.warn('Could not read firebase-applet-config.json:', err);
   }
 
   cachedProjectId = null;
   return null;
 }
 
-function getFirebaseAdminApp(): FirebaseAdminApp | null {
-  if (cachedFirebaseApp !== undefined) return cachedFirebaseApp;
-
-  const projectId = getFirebaseProjectId();
-  if (!projectId) {
-    cachedFirebaseApp = null;
-    return null;
+async function fetchGooglePublicCerts(
+  forceRefresh = false
+): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && certCache && certCache.expiresAt > now) {
+    return certCache.certs;
   }
 
+  const response = await fetch(GOOGLE_CERTS_URL, {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch Google public certs (${response.status})`);
+  }
+
+  const certs = (await response.json()) as Record<string, string>;
+  const cacheControl = response.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch
+    ? Math.max(60, Number(maxAgeMatch[1])) * 1000
+    : DEFAULT_CERTS_TTL_MS;
+
+  certCache = {
+    certs,
+    expiresAt: now + ttlMs,
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   try {
-    cachedFirebaseApp = getApps().length
-      ? getApp()
-      : initializeApp({ projectId });
-    return cachedFirebaseApp;
-  } catch (err) {
-    console.warn('Could not initialize Firebase Admin SDK:', err);
-    cachedFirebaseApp = null;
+    const raw = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
     return null;
   }
+}
+
+async function verifyFirebaseIdToken(
+  token: string,
+  projectId: string
+): Promise<AuthContext | null> {
+  const segments = token.split('.');
+  if (segments.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = segments;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  const header = decodeBase64UrlJson(headerB64);
+  if (
+    !header ||
+    header.alg !== 'RS256' ||
+    typeof header.kid !== 'string' ||
+    !header.kid.trim()
+  ) {
+    return null;
+  }
+
+  const kid = header.kid;
+  let certs = await fetchGooglePublicCerts(false);
+  let certPem = certs[kid];
+  if (!certPem) {
+    // Key rotation: refresh once if kid is missing from cached certs
+    certs = await fetchGooglePublicCerts(true);
+    certPem = certs[kid];
+  }
+  if (typeof certPem !== 'string' || !certPem.includes('BEGIN CERTIFICATE')) {
+    return null;
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signature = Buffer.from(sigB64, 'base64url');
+  if (!verifier.verify(certPem, signature)) {
+    return null;
+  }
+
+  const payload = decodeBase64UrlJson(payloadB64);
+  if (!payload) return null;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+
+  if (
+    payload.aud !== projectId ||
+    payload.iss !== expectedIssuer ||
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0 ||
+    payload.sub.length > 128 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300 ||
+    typeof payload.auth_time !== 'number' ||
+    payload.auth_time > nowSec + 300 ||
+    payload.email_verified !== true
+  ) {
+    return null;
+  }
+
+  const email = typeof payload.email === 'string' ? payload.email : '';
+  const displayName =
+    typeof payload.name === 'string' && payload.name.trim()
+      ? payload.name.trim()
+      : email || payload.sub;
+
+  return {
+    authProvider: 'firebase',
+    uid: payload.sub,
+    email,
+    username: displayName,
+  };
 }
 
 function getSessionSecret(): Buffer {
@@ -194,27 +305,17 @@ export async function verifyAnyBearerRequest(
     };
   }
 
-  // Fallback to Firebase ID token verification (no IAM / no checkRevoked)
-  const adminApp = getFirebaseAdminApp();
-  if (!adminApp) return null;
+  // Verify Firebase ID token using Google's official X.509 certificates
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    console.error('Firebase projectId is not configured for token verification.');
+    return null;
+  }
 
   try {
-    const decoded = await getAuth(adminApp).verifyIdToken(token);
-    if (!decoded.uid || decoded.email_verified !== true) {
-      return null;
-    }
-    const email = typeof decoded.email === 'string' ? decoded.email : '';
-    const displayName =
-      typeof decoded.name === 'string' && decoded.name.trim()
-        ? decoded.name.trim()
-        : email || decoded.uid;
-    return {
-      authProvider: 'firebase',
-      uid: decoded.uid,
-      email,
-      username: displayName,
-    };
-  } catch {
+    return await verifyFirebaseIdToken(token, projectId);
+  } catch (err) {
+    console.warn('Firebase token verification error:', err);
     return null;
   }
 }

@@ -218,5 +218,20 @@ export function createApiApp(): express.Express {
     }
   );
 
+  // Ensure API errors always return JSON (never Express HTML pages)
+  app.use(
+    (err: unknown, req: Request, res: Response, next: NextFunction) => {
+      if (!req.path.startsWith('/api/')) {
+        next(err);
+        return;
+      }
+      console.error('Unhandled API error:', err);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(500).json({
+        error: 'An unexpected server error occurred. Please try again.',
+      });
+    }
+  );
+
   return app;
 }

@@ -493,13 +493,17 @@ export default function App() {
         return;
       }
 
+      // Keep logo strictly client-side so we never waste upload payload on /api/generate-summary
+      const { logoDataUrl: _logo, ...hospitalMeta } = hospital;
+      void _logo;
+
       let response: Response;
       if (audio) {
         const formData = new FormData();
         formData.append('specialty', specialty);
         formData.append('notes', notes.trim());
         formData.append('mode', 'initial');
-        formData.append('hospitalDetails', JSON.stringify(hospital));
+        formData.append('hospitalDetails', JSON.stringify(hospitalMeta));
         formData.append('patientDetails', JSON.stringify(patient));
         formData.append('audio', audio.blob, audio.name);
         response = await fetch('/api/generate-summary', {
@@ -518,7 +522,7 @@ export default function App() {
             specialty,
             notes: notes.trim(),
             mode: 'initial',
-            hospitalDetails: hospital,
+            hospitalDetails: hospitalMeta,
             patientDetails: patient,
           }),
         });
@@ -543,9 +547,13 @@ export default function App() {
         : {};
 
       if (!response.ok) {
-        throw new Error(
-          payload.error || 'Could not generate discharge summary. Please try again.'
-        );
+        const fallbackMsg =
+          response.status === 413
+            ? 'Audio file is too large for the hosting upload limit (~4 MB). Please upload a smaller clip.'
+            : response.status === 504
+              ? 'Request timed out while generating the summary. Please try a shorter recording or typed notes.'
+              : `Could not generate discharge summary (HTTP ${response.status}). Please try again.`;
+        throw new Error(payload.error || fallbackMsg);
       }
 
       if (
@@ -628,6 +636,9 @@ export default function App() {
         return;
       }
 
+      const { logoDataUrl: _logo, ...hospitalMeta } = hospital;
+      void _logo;
+
       const response = await fetch('/api/generate-summary', {
         method: 'POST',
         headers: {
@@ -639,7 +650,7 @@ export default function App() {
           notes: editedTranscript.trim(),
           mode: 'regenerate',
           historyId: !firebaseUser ? activeHistoryId || undefined : undefined,
-          hospitalDetails: hospital,
+          hospitalDetails: hospitalMeta,
           patientDetails: patient,
         }),
       });
@@ -663,9 +674,11 @@ export default function App() {
         : {};
 
       if (!response.ok) {
-        throw new Error(
-          payload.error || 'Failed to regenerate summaries. Please try again.'
-        );
+        const fallbackMsg =
+          response.status === 504
+            ? 'Request timed out while regenerating. Please try again.'
+            : `Failed to regenerate summaries (HTTP ${response.status}). Please try again.`;
+        throw new Error(payload.error || fallbackMsg);
       }
 
       if (
