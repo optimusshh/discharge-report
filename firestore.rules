@@ -64,15 +64,15 @@ service cloud.firestore {
           'preparedBy',
           'approvedBy'
         ])
-        && (!('name' in data) || isBoundedString(data.name, 0, 160))
-        && (!('subtitle' in data) || isBoundedString(data.subtitle, 0, 160))
-        && (!('address' in data) || isBoundedString(data.address, 0, 260))
-        && (!('contact' in data) || isBoundedString(data.contact, 0, 80))
-        && (!('consultantName' in data) || isBoundedString(data.consultantName, 0, 120))
-        && (!('qualificationRegNo' in data) || isBoundedString(data.qualificationRegNo, 0, 120))
-        && (!('departmentUnit' in data) || isBoundedString(data.departmentUnit, 0, 120))
-        && (!('preparedBy' in data) || isBoundedString(data.preparedBy, 0, 120))
-        && (!('approvedBy' in data) || isBoundedString(data.approvedBy, 0, 120));
+        && (!('name' in data) || (data.name is string && data.name.size() <= 160))
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 160))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 260))
+        && (!('contact' in data) || (data.contact is string && data.contact.size() <= 80))
+        && (!('consultantName' in data) || (data.consultantName is string && data.consultantName.size() <= 120))
+        && (!('qualificationRegNo' in data) || (data.qualificationRegNo is string && data.qualificationRegNo.size() <= 120))
+        && (!('departmentUnit' in data) || (data.departmentUnit is string && data.departmentUnit.size() <= 120))
+        && (!('preparedBy' in data) || (data.preparedBy is string && data.preparedBy.size() <= 120))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 120));
     }
 
     function isValidPatientMap(data) {
@@ -96,23 +96,23 @@ service cloud.firestore {
           'opdDays',
           'followUpDate'
         ])
-        && (!('name' in data) || isBoundedString(data.name, 0, 120))
-        && (!('ageGender' in data) || isBoundedString(data.ageGender, 0, 40))
-        && (!('crNo' in data) || isBoundedString(data.crNo, 0, 60))
-        && (!('admissionNo' in data) || isBoundedString(data.admissionNo, 0, 60))
-        && (!('ward' in data) || isBoundedString(data.ward, 0, 60))
-        && (!('roomBed' in data) || isBoundedString(data.roomBed, 0, 60))
-        && (!('patientCategory' in data) || isBoundedString(data.patientCategory, 0, 60))
-        && (!('fatherSpouseName' in data) || isBoundedString(data.fatherSpouseName, 0, 120))
-        && (!('occupation' in data) || isBoundedString(data.occupation, 0, 80))
-        && (!('contactNo' in data) || isBoundedString(data.contactNo, 0, 40))
-        && (!('address' in data) || isBoundedString(data.address, 0, 240))
-        && (!('stateCountry' in data) || isBoundedString(data.stateCountry, 0, 80))
-        && (!('admissionDate' in data) || isBoundedString(data.admissionDate, 0, 30))
-        && (!('dischargeDate' in data) || isBoundedString(data.dischargeDate, 0, 30))
-        && (!('dischargeType' in data) || isBoundedString(data.dischargeType, 0, 60))
-        && (!('opdDays' in data) || isBoundedString(data.opdDays, 0, 80))
-        && (!('followUpDate' in data) || isBoundedString(data.followUpDate, 0, 30));
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('ageGender' in data) || (data.ageGender is string && data.ageGender.size() <= 40))
+        && (!('crNo' in data) || (data.crNo is string && data.crNo.size() <= 60))
+        && (!('admissionNo' in data) || (data.admissionNo is string && data.admissionNo.size() <= 60))
+        && (!('ward' in data) || (data.ward is string && data.ward.size() <= 60))
+        && (!('roomBed' in data) || (data.roomBed is string && data.roomBed.size() <= 60))
+        && (!('patientCategory' in data) || (data.patientCategory is string && data.patientCategory.size() <= 60))
+        && (!('fatherSpouseName' in data) || (data.fatherSpouseName is string && data.fatherSpouseName.size() <= 120))
+        && (!('occupation' in data) || (data.occupation is string && data.occupation.size() <= 80))
+        && (!('contactNo' in data) || (data.contactNo is string && data.contactNo.size() <= 40))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('stateCountry' in data) || (data.stateCountry is string && data.stateCountry.size() <= 80))
+        && (!('admissionDate' in data) || (data.admissionDate is string && data.admissionDate.size() <= 30))
+        && (!('dischargeDate' in data) || (data.dischargeDate is string && data.dischargeDate.size() <= 30))
+        && (!('dischargeType' in data) || (data.dischargeType is string && data.dischargeType.size() <= 60))
+        && (!('opdDays' in data) || (data.opdDays is string && data.opdDays.size() <= 80))
+        && (!('followUpDate' in data) || (data.followUpDate is string && data.followUpDate.size() <= 30));
     }
 
     function isValidUserProfile(data, userId) {

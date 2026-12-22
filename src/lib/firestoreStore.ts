@@ -19,12 +19,15 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
-import type {
-  DischargeResult,
-  HistoryItem,
-  HospitalDetails,
-  PatientDetails,
+import {
+  SPECIALTIES,
+  type DischargeResult,
+  type HistoryItem,
+  type HospitalDetails,
+  type PatientDetails,
 } from '../types';
+
+const ALLOWED_SPECIALTIES = new Set<string>(SPECIALTIES);
 
 function clamp(val: string | undefined, max: number): string {
   return (val ?? '').trim().slice(0, max);
@@ -230,7 +233,11 @@ export async function saveCloudSummary(params: {
   patient: PatientDetails;
   existingId?: string | null;
 }): Promise<HistoryItem> {
-  const { uid, specialty, result, hospital, patient, existingId } = params;
+  const { result, hospital, patient, existingId } = params;
+  const uid = auth.currentUser?.uid || params.uid;
+  const specialty = ALLOWED_SPECIALTIES.has(params.specialty)
+    ? params.specialty
+    : 'General Medicine';
   const title = deriveSummaryTitle(
     result.english_discharge_summary,
     result.corrected_transcript,
