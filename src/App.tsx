@@ -962,8 +962,8 @@ export default function App() {
       </main>
 
       {/* Privacy Banner Footer */}
-      <footer className="no-print mt-8 border-t border-[#DCE5E5] bg-white">
-        <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-center gap-2 px-4 py-4 text-center text-xs text-[#4B6367] sm:px-6 lg:px-8">
+      <footer className="no-print mt-8 border-t border-[#DCE5E5] bg-white pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-center gap-2 px-4 pt-4 pb-2 text-center text-xs text-[#4B6367] sm:px-6 lg:px-8">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[#0D7A75]" aria-hidden="true" />
           <p>
             Audio is processed securely and never stored on our servers.{' '}
